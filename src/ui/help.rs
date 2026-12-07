@@ -41,6 +41,8 @@ pub fn help_text() -> String {
   Shift+drag    zoom again while already zoomed\n\
   g             logical/projected grid\n\
   b             toggle filled land/ocean map backdrop\n\
+  B             toggle streamed map tile backdrop (opt-in network)\n\
+  Alt+b         cycle map tile style (OSM/Positron/MapTiler)\n\
   Enter         open pinned point plot menu\n\
   p             open point plot chooser\n\
   t / d / h     choose time series / scatter / histogram in plot chooser\n\

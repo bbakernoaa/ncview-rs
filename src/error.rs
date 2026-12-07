@@ -39,6 +39,12 @@ pub enum NcvError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("map tile fetch failed for {preset}: {status}")]
+    TileFetch { preset: String, status: String },
+    #[error("map tile cache error: {0}")]
+    TileCache(String),
+    #[error("map tile decode error: {0}")]
+    TileDecode(String),
 }
 
 impl NcvError {

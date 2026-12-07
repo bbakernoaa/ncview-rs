@@ -56,6 +56,32 @@ Select coastline detail with `NCVIEW_LAND_DETAIL=auto|110m|50m|10m`
 (110m is the fast default once enabled; the overlay starts disabled so first
 render stays light).
 
+## Streamed map tiles (optional, network)
+
+Press `B` for a real cartographic basemap streamed as raster tiles beneath
+the raster — coastlines, borders, and labels come from the map style.
+First use asks for consent; nothing touches the network while tiles are off.
+
+| Task | Do this |
+| --- | --- |
+| Toggle tile backdrop | `B` or the command palette |
+| Cycle style | `Alt+b` (OpenStreetMap → Positron → MapTiler when keyed) |
+| Pick a style | command palette → "Choose map tile style" |
+| Clear cached tiles | command palette → "Clear map tile cache" |
+
+Styles: **OpenStreetMap** (default, no key), **CARTO Positron** (no key
+required; keyless tiles may be watermarked — set `NCVIEW_CARTO_KEY`),
+**MapTiler Basic** and **MapTiler Fiord** (require `NCVIEW_MAPTILER_KEY`).
+
+- Tiles cache to disk (`NCVIEW_TILE_CACHE_DIR`, cap `NCVIEW_TILE_CACHE_MB`)
+  and reuse offline; missing tiles fall back to the bundled backdrop.
+- Provider attribution stays visible on screen and is embedded in exports.
+- MapTiler free accounts require a logo that a text terminal cannot render;
+  verify your account's terms before using those presets. For key security,
+  allow-list the `ncview-rs` User-Agent in the MapTiler dashboard.
+- Tiles are presentation only — data values, masks, and colormaps never
+  change, and valid data always composites on top.
+
 ## Export the result
 
 Press `e` to write the current variable/time/depth slice as PNG + SVG + JSON.

@@ -34,6 +34,11 @@ pub struct SessionState {
     pub show_land_borders: bool,
     pub selected_point: Option<(usize, usize)>,
     pub selected_points: Vec<(usize, usize)>,
+    /// Tile style preference (slug only; never credentials). The enabled
+    /// flag is intentionally not persisted: default-off wins on restart
+    /// unless NCVIEW_MAP_TILES opts in again.
+    #[serde(default)]
+    pub tile_preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,11 +144,17 @@ impl SessionState {
             show_land_borders: view.show_land_borders,
             selected_point: view.selected_point,
             selected_points: view.selected_points.clone(),
+            tile_preset: Some(view.tiles.preset.slug().to_owned()),
         }
     }
 
     pub fn apply_to(&self, app_state: &mut AppState, catalog: &[Palette]) -> usize {
         let view = &mut app_state.view;
+        if let Some(slug) = &self.tile_preset
+            && let Some(preset) = crate::render::tiles::preset::PresetId::from_env_value(slug)
+        {
+            view.tiles.preset = preset;
+        }
         if let Some(var) = &self.selected_variable {
             view.selected_variable = Some(var.clone());
         }
@@ -344,5 +355,49 @@ mod tests {
         let deserialized: SessionState = serde_json::from_str(&json).unwrap();
 
         assert_eq!(session, deserialized);
+    }
+}
+
+#[cfg(test)]
+mod tile_session_tests {
+    use super::*;
+    use crate::app::AppState;
+
+    #[test]
+    fn tile_preset_round_trips_but_enabled_stays_off() {
+        let mut state = AppState::default();
+        state.view.tiles.preset = crate::render::tiles::preset::PresetId::Positron;
+        state.view.tiles.enabled = true;
+        state.view.tiles.consent = true;
+        let captured = SessionState::capture(&state, 0);
+        assert_eq!(captured.tile_preset.as_deref(), Some("positron"));
+        let json = serde_json::to_string(&captured).unwrap();
+        assert!(!json.contains("key"));
+
+        let restored: SessionState = serde_json::from_str(&json).unwrap();
+        let mut fresh = AppState::default();
+        restored.apply_to(&mut fresh, &[]);
+        assert_eq!(
+            fresh.view.tiles.preset,
+            crate::render::tiles::preset::PresetId::Positron
+        );
+        assert!(!fresh.view.tiles.enabled, "default-off wins on restore");
+        assert!(!fresh.view.tiles.consent);
+    }
+
+    #[test]
+    fn old_session_files_without_tile_preset_still_load() {
+        let mut state = AppState::default();
+        let captured = SessionState::capture(&state, 0);
+        let mut json = serde_json::to_value(&captured).unwrap();
+        json.as_object_mut().unwrap().remove("tile_preset");
+        let restored: SessionState = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.tile_preset, None);
+        state.view.tiles.preset = crate::render::tiles::preset::PresetId::MapTilerFiord;
+        restored.apply_to(&mut state, &[]);
+        assert_eq!(
+            state.view.tiles.preset,
+            crate::render::tiles::preset::PresetId::MapTilerFiord
+        );
     }
 }

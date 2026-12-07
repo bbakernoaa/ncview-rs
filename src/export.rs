@@ -15,6 +15,14 @@ use crate::{
     ui::colorbar::legend_ticks,
 };
 
+/// Basemap provenance for tile-inclusive exports (FR-011/012).
+#[derive(Debug, Clone)]
+pub struct BasemapInfo {
+    pub preset: &'static str,
+    pub attribution: &'static str,
+    pub source: &'static str,
+}
+
 /// Write a self-contained SVG containing the map raster, metadata, and a
 /// labeled colorbar. The raster is embedded as PNG so the export has no
 /// dependency on the source NetCDF file.
@@ -31,6 +39,7 @@ pub fn write_slice_svg(
     standard_name: Option<&str>,
     time_label: Option<&str>,
     depth_index: usize,
+    basemap: Option<&BasemapInfo>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut png = Cursor::new(Vec::new());
     DynamicImage::ImageRgb8(raster.clone()).write_to(&mut png, ImageFormat::Png)?;
@@ -157,6 +166,13 @@ pub fn write_slice_svg(
             escape_xml(&label)
         )?;
     }
+    if let Some(basemap) = basemap {
+        writeln!(
+            svg,
+            "<text x=\"56\" y=\"880\" fill=\"{text_muted}\" font-family=\"{font_family}\" font-size=\"14\">{}</text>",
+            escape_xml(basemap.attribution)
+        )?;
+    }
     svg.push_str("</svg>\n");
     fs::write(path, svg)?;
     Ok(())
@@ -179,6 +195,7 @@ pub fn write_slice_png(
     standard_name: Option<&str>,
     time_label: Option<&str>,
     depth_index: usize,
+    basemap: Option<&BasemapInfo>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     const WIDTH: u32 = 1600;
     const HEIGHT: u32 = 900;
@@ -287,6 +304,16 @@ pub fn write_slice_png(
             foreground,
         );
     }
+    if let Some(basemap) = basemap {
+        draw_text(
+            &mut canvas,
+            56.0,
+            880.0,
+            14.0,
+            basemap.attribution,
+            foreground,
+        );
+    }
     canvas.save_with_format(path, ImageFormat::Png)?;
     Ok(())
 }
@@ -305,6 +332,7 @@ pub fn write_slice_metadata_json(
     standard_name: Option<&str>,
     time_label: Option<&str>,
     depth_index: usize,
+    basemap: Option<&BasemapInfo>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let optional = |value: Option<&str>| {
         value.map_or_else(
@@ -316,8 +344,19 @@ pub fn write_slice_metadata_json(
         ScaleMode::Linear => "linear",
         ScaleMode::Log => "log",
     };
+    let basemap_json = basemap.map_or_else(
+        || "null".to_string(),
+        |info| {
+            format!(
+                "{{\"preset\":\"{}\",\"attribution\":\"{}\",\"source\":\"{}\",\"tiles_used\":true}}",
+                escape_json(info.preset),
+                escape_json(info.attribution),
+                escape_json(info.source)
+            )
+        },
+    );
     let content = format!(
-        "{{\n  \"variable\": \"{}\",\n  \"units\": {},\n  \"long_name\": {},\n  \"standard_name\": {},\n  \"time\": {},\n  \"depth_index\": {},\n  \"scale\": \"{}\",\n  \"limits\": [{:.17e}, {:.17e}]\n}}\n",
+        "{{\n  \"variable\": \"{}\",\n  \"units\": {},\n  \"long_name\": {},\n  \"standard_name\": {},\n  \"time\": {},\n  \"depth_index\": {},\n  \"scale\": \"{}\",\n  \"limits\": [{:.17e}, {:.17e}],\n  \"basemap\": {}\n}}\n",
         escape_json(variable),
         optional(units),
         optional(long_name),
@@ -327,6 +366,7 @@ pub fn write_slice_metadata_json(
         scale,
         limits.0,
         limits.1,
+        basemap_json,
     );
     fs::write(path, content)?;
     Ok(())
@@ -479,6 +519,7 @@ mod tests {
             None,
             Some("t=0"),
             0,
+            None,
         )
         .unwrap();
         let output = std::fs::read_to_string(path).unwrap();
@@ -502,6 +543,7 @@ mod tests {
             None,
             Some("t=0"),
             0,
+            None,
         )
         .unwrap();
         let png = image::open(png_path).unwrap();
@@ -522,10 +564,147 @@ mod tests {
             None,
             Some("t=0"),
             0,
+            None,
         )
         .unwrap();
         let metadata = std::fs::read_to_string(metadata_path).unwrap();
         assert!(metadata.contains("\"long_name\": \"surface temperature\""));
         assert!(metadata.contains("\"units\": \"K\""));
+    }
+}
+
+#[cfg(test)]
+mod basemap_tests {
+    use super::*;
+    use crate::{app::ScaleMode, render::colors::Palette};
+    use image::Rgb;
+
+    fn info() -> BasemapInfo {
+        BasemapInfo {
+            preset: "osm",
+            attribution: "© OpenStreetMap contributors",
+            source: "tile.openstreetmap.org",
+        }
+    }
+
+    fn raster() -> RgbImage {
+        RgbImage::from_pixel(2, 2, Rgb([10, 20, 30]))
+    }
+
+    #[test]
+    fn svg_and_json_carry_basemap_attribution_when_tiles_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let svg_path = dir.path().join("slice.svg");
+        let json_path = dir.path().join("slice.json");
+        write_slice_svg(
+            &svg_path,
+            &raster(),
+            &Palette::Viridis,
+            (0.0, 1.0),
+            ScaleMode::Linear,
+            "t",
+            None,
+            None,
+            None,
+            None,
+            0,
+            Some(&info()),
+        )
+        .unwrap();
+        let svg = std::fs::read_to_string(&svg_path).unwrap();
+        assert!(svg.contains("© OpenStreetMap contributors"));
+        write_slice_metadata_json(
+            &json_path,
+            (0.0, 1.0),
+            ScaleMode::Linear,
+            "t",
+            None,
+            None,
+            None,
+            None,
+            0,
+            Some(&info()),
+        )
+        .unwrap();
+        let json = std::fs::read_to_string(&json_path).unwrap();
+        assert!(json.contains("\"basemap\""));
+        assert!(json.contains("\"tiles_used\":true"));
+        assert!(json.contains("tile.openstreetmap.org"));
+        assert!(!json.contains("key="));
+    }
+
+    #[test]
+    fn without_tiles_basemap_is_null_and_no_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let svg_path = dir.path().join("slice.svg");
+        let json_path = dir.path().join("slice.json");
+        write_slice_svg(
+            &svg_path,
+            &raster(),
+            &Palette::Viridis,
+            (0.0, 1.0),
+            ScaleMode::Linear,
+            "t",
+            None,
+            None,
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+        let svg = std::fs::read_to_string(&svg_path).unwrap();
+        assert!(!svg.contains("OpenStreetMap"));
+        write_slice_metadata_json(
+            &json_path,
+            (0.0, 1.0),
+            ScaleMode::Linear,
+            "t",
+            None,
+            None,
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+        let json = std::fs::read_to_string(&json_path).unwrap();
+        assert!(json.contains("\"basemap\": null"));
+    }
+
+    #[test]
+    fn png_draws_attribution_into_bottom_margin() {
+        let dir = tempfile::tempdir().unwrap();
+        let with_path = dir.path().join("with.png");
+        let without_path = dir.path().join("without.png");
+        for (path, basemap) in [(&with_path, Some(&info())), (&without_path, None)] {
+            write_slice_png(
+                path,
+                &raster(),
+                &Palette::Viridis,
+                (0.0, 1.0),
+                ScaleMode::Linear,
+                "t",
+                None,
+                None,
+                None,
+                None,
+                0,
+                basemap,
+            )
+            .unwrap();
+        }
+        let with = image::open(&with_path).unwrap().to_rgba8();
+        let without = image::open(&without_path).unwrap().to_rgba8();
+        // Attribution glyphs live around y≈866..884, x≥56.
+        let mut differs = 0;
+        for y in 860..890 {
+            for x in 56..400 {
+                if with.get_pixel(x, y) != without.get_pixel(x, y) {
+                    differs += 1;
+                }
+            }
+        }
+        assert!(differs > 20, "attribution text must be drawn");
     }
 }

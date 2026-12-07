@@ -117,6 +117,23 @@ fn variable_search_command(key: KeyEvent) -> Option<Command> {
 }
 
 fn text_overlay_command(key: KeyEvent, overlay: Overlay) -> Option<Command> {
+    if matches!(
+        overlay,
+        Overlay::TileConsent | Overlay::TilePreset | Overlay::TileClear
+    ) {
+        return match key.code {
+            KeyCode::Esc => Some(Command::Quit),
+            KeyCode::Enter => Some(match overlay {
+                Overlay::TileConsent => Command::ConfirmTileConsent,
+                Overlay::TilePreset => Command::CommitTilePreset,
+                Overlay::TileClear => Command::ConfirmClearTileCache,
+                _ => Command::Quit,
+            }),
+            KeyCode::Up if overlay == Overlay::TilePreset => Some(Command::MoveTilePreset(-1)),
+            KeyCode::Down if overlay == Overlay::TilePreset => Some(Command::MoveTilePreset(1)),
+            _ => None,
+        };
+    }
     command_palette_shortcut(key).or(match key.code {
         KeyCode::Esc if overlay == Overlay::ViewBounds => Some(Command::CancelViewBounds),
         KeyCode::Esc if overlay == Overlay::PalettePicker => Some(Command::CancelPalettePicker),
@@ -198,6 +215,9 @@ fn sidebar_command(key: KeyEvent) -> Option<Command> {
 }
 
 fn normal_command(key: KeyEvent) -> Option<Command> {
+    if key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('b') {
+        return Some(Command::CycleTilePreset);
+    }
     if key.modifiers.contains(KeyModifiers::SHIFT) {
         let pan = match key.code {
             KeyCode::Up => Some((-1, 0)),
@@ -251,6 +271,7 @@ fn normal_command(key: KeyEvent) -> Option<Command> {
         KeyCode::Enter => Some(Command::ActivatePoint),
         KeyCode::Char('g') => Some(Command::ToggleGridMode),
         KeyCode::Char('b') => Some(Command::ToggleLandBorders),
+        KeyCode::Char('B') => Some(Command::ToggleMapTiles),
         KeyCode::Char('z') => Some(Command::ToggleColorScaleScope),
         KeyCode::Char('s') => Some(Command::ToggleScale),
         KeyCode::Char('m') => Some(Command::TogglePointSelection),

@@ -121,8 +121,18 @@ pub fn rgb_raster_with_options_for_view(
     selected_point: Option<(usize, usize)>,
 ) -> RgbImage {
     let (rows, cols) = slice.values.dim();
-    let (output_rows, output_cols) =
-        fit_within(rows, cols, target_height.max(1), target_width.max(1));
+    // With streamed tiles active, render at the full surface resolution so
+    // the basemap is not nearest-upscaled by the protocol encoder. Data
+    // values stay exact: each output pixel still shows one source cell's
+    // color (nearest bin mapping), never an interpolated value.
+    let allow_upscale = crate::render::tiles::active_preset().is_some();
+    let (output_rows, output_cols) = fit_within(
+        rows,
+        cols,
+        target_height.max(1),
+        target_width.max(1),
+        allow_upscale,
+    );
     rasterize(
         slice,
         palette,
@@ -137,13 +147,22 @@ pub fn rgb_raster_with_options_for_view(
     )
 }
 
-/// Largest size with the source's aspect ratio that fits the target box; never upsamples.
-fn fit_within(rows: usize, cols: usize, max_rows: usize, max_cols: usize) -> (usize, usize) {
-    let scale = (max_rows as f64 / rows as f64)
-        .min(max_cols as f64 / cols as f64)
-        .min(1.0);
-    let output_rows = ((rows as f64 * scale).round() as usize).clamp(1, rows.max(1));
-    let output_cols = ((cols as f64 * scale).round() as usize).clamp(1, cols.max(1));
+/// Largest size with the source's aspect ratio that fits the target box.
+/// Upsampling stays off for pure scientific rendering; with tiles active the
+/// surface resolution wins so the basemap is never block-upscaled.
+fn fit_within(
+    rows: usize,
+    cols: usize,
+    max_rows: usize,
+    max_cols: usize,
+    allow_upscale: bool,
+) -> (usize, usize) {
+    let mut scale = (max_rows as f64 / rows as f64).min(max_cols as f64 / cols as f64);
+    if !allow_upscale {
+        scale = scale.min(1.0);
+    }
+    let output_rows = ((rows as f64 * scale).round() as usize).max(1);
+    let output_cols = ((cols as f64 * scale).round() as usize).max(1);
     (output_rows, output_cols)
 }
 
@@ -166,8 +185,11 @@ fn rasterize(
         .as_ref()
         .is_some_and(|grid| grid.latitude_increases_with_source_row());
     let land_detail = landmask::detail_for_grid(slice.coordinates.as_deref());
-    let output_rows = output_rows.max(1).min(rows.max(1));
-    let output_cols = output_cols.max(1).min(cols.max(1));
+    let tile_active = crate::render::tiles::active_preset().is_some();
+    let row_cap = if tile_active { usize::MAX } else { rows.max(1) };
+    let col_cap = if tile_active { usize::MAX } else { cols.max(1) };
+    let output_rows = output_rows.max(1).min(row_cap);
+    let output_cols = output_cols.max(1).min(col_cap);
     let statistics = slice.statistics.unwrap_or(crate::data::slice::Statistics {
         min: 0.0,
         max: 1.0,
@@ -177,14 +199,22 @@ fn rasterize(
     let mapper =
         crate::render::colors::ColorMapper::new(&palette, statistics, limits, scale, slice.is_diff);
     let mut image = RgbImage::new(output_cols as u32, output_rows as u32);
-    let background = show_land_borders.then(|| {
-        map_background::render_with_palette_cached(
-            output_cols,
-            output_rows,
-            slice.coordinates.as_deref(),
-            land_detail,
-            &palette,
-        )
+    let background = crate::render::tiles::backdrop(
+        output_cols,
+        output_rows,
+        slice.coordinates.as_deref(),
+        &palette,
+    )
+    .or_else(|| {
+        show_land_borders.then(|| {
+            map_background::render_with_palette_cached(
+                output_cols,
+                output_rows,
+                slice.coordinates.as_deref(),
+                land_detail,
+                &palette,
+            )
+        })
     });
     let v_slice = slice.values.as_slice();
     let m_slice = slice.validity.as_slice();

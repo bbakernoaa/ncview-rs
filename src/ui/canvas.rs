@@ -222,11 +222,18 @@ fn render_content(
     if let Some(graphics) = graphics
         && graphics.supports_graphics()
     {
-        // Approximate the terminal's graphics pixel canvas (roughly 4x8
-        // addressable pixels per cell). The rasterizer aggregates source
-        // cells into this bounded canvas before the protocol encoder runs.
-        let target_width = usize::from(inner.width).saturating_mul(4).max(1);
-        let target_height = usize::from(inner.height).saturating_mul(8).max(1);
+        // Size the raster canvas at the terminal's real pixel geometry so
+        // the protocol encoder displays it 1:1. The old fixed 4x8 estimate
+        // forced a nearest-neighbor upscale that degraded map tiles.
+        let (cell_w, cell_h) = graphics
+            .cell_pixel_size()
+            .map_or((4, 8), |(w, h)| (usize::from(w), usize::from(h)));
+        let target_width = usize::from(inner.width)
+            .saturating_mul(cell_w)
+            .clamp(1, 8192);
+        let target_height = usize::from(inner.height)
+            .saturating_mul(cell_h)
+            .clamp(1, 8192);
         let image_palette = palette.clone();
         let render_key = map_render_key(
             render_generation,
@@ -263,20 +270,25 @@ fn render_content(
             render_selected_marker(frame, image_area, slice, selected_point);
             render_drag_box(frame, image_area, drag, zoom_active);
             render_loading_badge(frame, inner, loading);
+            render_tile_attribution(frame, inner);
             return;
         }
     }
     let width = usize::from(inner.width).min(cols);
     let height = usize::from(inner.height).min(rows);
-    let background = show_land_borders.then(|| {
-        map_background::render_with_palette_cached(
-            width,
-            height,
-            slice.coordinates.as_deref(),
-            land_detail,
-            &palette,
-        )
-    });
+    let background =
+        crate::render::tiles::backdrop(width, height, slice.coordinates.as_deref(), &palette)
+            .or_else(|| {
+                show_land_borders.then(|| {
+                    map_background::render_with_palette_cached(
+                        width,
+                        height,
+                        slice.coordinates.as_deref(),
+                        land_detail,
+                        &palette,
+                    )
+                })
+            });
     let flip_rows = slice
         .coordinates
         .as_ref()
@@ -368,6 +380,7 @@ fn render_content(
     frame.render_widget(Paragraph::new(lines), inner);
     render_drag_box(frame, inner, drag, zoom_active);
     render_loading_badge(frame, inner, loading);
+    render_tile_attribution(frame, inner);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -396,7 +409,45 @@ fn map_render_key(
     show_land_borders.hash(&mut hasher);
     scale.hash(&mut hasher);
     flip_vertical.hash(&mut hasher);
+    // Tile arrivals must invalidate the protocol image cache even when the
+    // slice generation is unchanged.
+    crate::render::tiles::revision().hash(&mut hasher);
+    crate::render::tiles::active_preset().hash(&mut hasher);
     hasher.finish()
+}
+
+/// Provider attribution stays visible while tile pixels are shown
+/// (FR-010). Drawn over the bottom-right backdrop margin, truncated with an
+/// ellipsis when the panel is too narrow; full text lives in help + exports.
+fn render_tile_attribution(frame: &mut Frame, inner: Rect) {
+    let Some(preset) = crate::render::tiles::active_preset() else {
+        return;
+    };
+    if crate::render::tiles::loaded_count() == 0 || inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let text = preset.attribution();
+    let max_chars = usize::from(inner.width);
+    let display: String = if text.chars().count() > max_chars {
+        let kept: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{kept}…")
+    } else {
+        text.to_owned()
+    };
+    let width = display.chars().count().min(max_chars) as u16;
+    let area = Rect {
+        x: inner.x + inner.width.saturating_sub(width),
+        y: inner.y + inner.height.saturating_sub(1),
+        width,
+        height: 1,
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            display,
+            Style::default().fg(Color::White).bg(Color::Black),
+        )),
+        area,
+    );
 }
 
 fn render_selected_marker(

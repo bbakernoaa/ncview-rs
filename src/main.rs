@@ -681,6 +681,17 @@ fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let mut active_file = earliest_source_index(&sources);
     let initial_source = sources[active_file].as_ref();
     let mut state = state_for_source(initial_source);
+    // Optional streamed tile backdrop: NCVIEW_MAP_TILES opts in at startup;
+    // absent/invalid values keep the feature fully off (zero network).
+    let tile_config = ncview_rs::render::tiles::TileConfig::from_env();
+    if let Some(preset) = tile_config.startup_preset {
+        state.view.tiles.preset = preset;
+        state.view.tiles.consent = true;
+        state.view.tiles.enabled = true;
+    }
+    if let Some(warning) = tile_config.warning {
+        state.view.status = warning;
+    }
     if is_diff {
         state.view.is_diff = true;
         state.view.palette = ncview_rs::render::colors::Palette::CoolWarm;
@@ -773,6 +784,14 @@ fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let mut pending_event: Option<crossterm::event::Event> = None;
 
     loop {
+        // Streamed tile backdrop: mirror UI opt-in state into the render
+        // service and drain completed fetches; tile arrivals invalidate the
+        // graphics render key through tiles::revision().
+        ncview_rs::render::tiles::set_active(
+            (state.view.tiles.enabled && state.view.tiles.consent)
+                .then_some(state.view.tiles.preset),
+        );
+        let _ = ncview_rs::render::tiles::poll();
         while let Ok(message) = load_rx.try_recv() {
             match message {
                 SourceLoadMessage::Started(_, _) | SourceLoadMessage::Progress(_, _, _) => {}
@@ -1852,16 +1871,30 @@ fn export_slice_to(
             }
         })
         .ok_or("current slice has no finite color range")?;
-    let raster = ncview_rs::render::raster::rgb_raster_with_options(
+    ncview_rs::render::tiles::pause_fetches(true);
+    // Render the map at export resolution. With tile fetching paused, the
+    // backdrop reuses the nearest zoom already loaded by the terminal view,
+    // so exports contain the same basemap context without new network I/O.
+    let raster = ncview_rs::render::raster::rgb_raster_with_options_for_view(
         slice,
         state.view.palette.clone(),
         Some(limits),
         state.view.filter_range,
         state.view.show_land_borders,
         state.view.scale_mode,
-        None,
+        1240,
+        700,
         state.view.selected_point,
     );
+    ncview_rs::render::tiles::pause_fetches(false);
+    let basemap =
+        ncview_rs::render::tiles::export_attribution().map(|(preset, attribution, source)| {
+            ncview_rs::export::BasemapInfo {
+                preset,
+                attribution,
+                source,
+            }
+        });
     fs::create_dir_all(directory)?;
     let dataset_stem = Path::new(dataset)
         .file_stem()
@@ -1888,6 +1921,7 @@ fn export_slice_to(
         metadata_variable.and_then(|variable| variable.standard_name.as_deref()),
         state.view.time_label.as_deref(),
         state.view.depth_index,
+        basemap.as_ref(),
     )?;
     ncview_rs::export::write_slice_png(
         &png_path,
@@ -1901,6 +1935,7 @@ fn export_slice_to(
         metadata_variable.and_then(|variable| variable.standard_name.as_deref()),
         state.view.time_label.as_deref(),
         state.view.depth_index,
+        basemap.as_ref(),
     )?;
     ncview_rs::export::write_slice_metadata_json(
         &metadata_path,
@@ -1912,6 +1947,7 @@ fn export_slice_to(
         metadata_variable.and_then(|variable| variable.standard_name.as_deref()),
         state.view.time_label.as_deref(),
         state.view.depth_index,
+        basemap.as_ref(),
     )?;
     Ok(png_path)
 }
@@ -2343,6 +2379,9 @@ fn translate_overlay_mouse(
         Overlay::ViewBounds => Command::Pointer { x, y },
         Overlay::Plot => translate_plot_overlay_click(x, y, clicked, popup),
         Overlay::TimeSeries | Overlay::Formula => Command::Pointer { x, y },
+        Overlay::TileConsent | Overlay::TilePreset | Overlay::TileClear => {
+            Command::Pointer { x, y }
+        }
     }
 }
 

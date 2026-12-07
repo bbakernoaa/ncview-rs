@@ -44,6 +44,9 @@ pub fn render(
         Overlay::Formula => "Formula editor",
         Overlay::PalettePicker => "Colormap",
         Overlay::ViewBounds => "Set view bounds",
+        Overlay::TileConsent => "Stream map tiles",
+        Overlay::TilePreset => "Map tile style",
+        Overlay::TileClear => "Clear tile cache",
     };
     let message = match overlay {
         Overlay::Limits => "Type to replace the selected value; Tab switches fields",
@@ -55,6 +58,9 @@ pub fn render(
         Overlay::Formula => "Combine variables with arithmetic and functions",
         Overlay::PalettePicker => "Choose a colormap; Enter applies it",
         Overlay::ViewBounds => "Enter x/y coordinate bounds for the displayed region",
+        Overlay::TileConsent => "Optional network access for basemap tiles",
+        Overlay::TilePreset => "Choose a basemap style; Enter applies it",
+        Overlay::TileClear => "Cached tiles are removed; views refetch on demand",
     };
     let large = matches!(
         overlay,
@@ -100,6 +106,11 @@ pub fn render(
             Paragraph::new(lines.join("\n")).block(popup_panel(title, theme::MAUVE)),
             popup,
         );
+    } else if matches!(
+        overlay,
+        Overlay::TileConsent | Overlay::TilePreset | Overlay::TileClear
+    ) {
+        render_tile_overlay(frame, popup, title, overlay, view);
     } else if matches!(overlay, Overlay::PalettePicker) {
         render_palette_picker(frame, popup, title, view);
     } else if matches!(overlay, Overlay::Limits | Overlay::Filter) {
@@ -717,6 +728,69 @@ fn visible_window_start(entries: &[Vec<Line<'_>>], selected: usize, height: usiz
         used += entries[start].len();
     }
     start
+}
+
+fn render_tile_overlay(
+    frame: &mut Frame,
+    popup: Rect,
+    title: &str,
+    overlay: Overlay,
+    view: &ViewModel,
+) {
+    let text = match overlay {
+        Overlay::TileConsent => format!(
+            "Stream basemap tiles from {} over the network.\n\n             Tiles are cached locally for offline reuse.\n             Attribution stays visible while tiles are shown.\n\n             Enter: enable   Esc: cancel",
+            view.tiles.preset.display_name()
+        ),
+        Overlay::TilePreset => {
+            let key_present = crate::render::tiles::credentials::key_for(
+                crate::render::tiles::preset::PresetId::MapTilerBasic,
+            )
+            .is_some();
+            let mut lines = Vec::new();
+            for (index, preset) in crate::render::tiles::preset::PresetId::ALL
+                .iter()
+                .enumerate()
+            {
+                let marker = if index == view.tiles.preset_index {
+                    ">"
+                } else {
+                    " "
+                };
+                let active = if *preset == view.tiles.preset {
+                    "*"
+                } else {
+                    " "
+                };
+                let note = match preset.availability(key_present) {
+                    crate::render::tiles::preset::Availability::Available => "",
+                    crate::render::tiles::preset::Availability::NeedsKey => {
+                        "  (needs NCVIEW_MAPTILER_KEY)"
+                    }
+                };
+                lines.push(format!(
+                    "{marker}{active} {:<18}{note}",
+                    preset.display_name()
+                ));
+            }
+            lines.push(String::new());
+            lines.push("↑↓ select   Enter apply   Esc close".into());
+            lines.join("\n")
+        }
+        Overlay::TileClear => {
+            let (dir, bytes) = crate::render::tiles::cache_summary();
+            format!(
+                "Remove all cached map tiles?\n\nLocation: {}\nCurrent size: {} KiB\n\nEnter: clear   Esc: cancel",
+                dir.display(),
+                bytes / 1024
+            )
+        }
+        _ => String::new(),
+    };
+    frame.render_widget(
+        Paragraph::new(text).block(popup_panel(title, theme::TEAL)),
+        popup,
+    );
 }
 
 #[cfg(test)]

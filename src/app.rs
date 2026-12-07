@@ -134,6 +134,14 @@ pub enum Command {
     },
     ToggleGridMode,
     ToggleLandBorders,
+    ToggleMapTiles,
+    ConfirmTileConsent,
+    CycleTilePreset,
+    OpenTilePreset,
+    MoveTilePreset(isize),
+    CommitTilePreset,
+    ClearTileCache,
+    ConfirmClearTileCache,
     ToggleColorScaleScope,
     ToggleScale,
     TogglePlayback,
@@ -161,6 +169,31 @@ pub enum Effect {
         y_axis: String,
         bounds: NumericBounds,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct TileViewState {
+    /// Opt-in streamed tile backdrop; off by default (no network until on).
+    pub enabled: bool,
+    pub preset: crate::render::tiles::preset::PresetId,
+    /// First-use network consent, recorded once per session.
+    pub consent: bool,
+    /// Highlighted row in the preset picker overlay.
+    pub preset_index: usize,
+    /// One-time Positron keyless-watermark notice per session.
+    pub positron_notice_shown: bool,
+}
+
+impl Default for TileViewState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: crate::render::tiles::preset::PresetId::Osm,
+            consent: false,
+            preset_index: 0,
+            positron_notice_shown: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +261,7 @@ pub struct ViewModel {
     pub focused_fixed_dimension: usize,
     pub grid_mode: GridMode,
     pub show_land_borders: bool,
+    pub tiles: TileViewState,
     pub scale_mode: ScaleMode,
     pub color_scale_scope: ColorScaleScope,
     pub is_diff: bool,
@@ -285,6 +319,9 @@ pub enum Overlay {
     Formula,
     PalettePicker,
     ViewBounds,
+    TileConsent,
+    TilePreset,
+    TileClear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +347,9 @@ impl ViewModel {
                 | Overlay::Formula
                 | Overlay::PalettePicker => InputMode::TextOverlay(overlay),
                 Overlay::ViewBounds => InputMode::TextOverlay(overlay),
+                Overlay::TileConsent | Overlay::TilePreset | Overlay::TileClear => {
+                    InputMode::TextOverlay(overlay)
+                }
                 Overlay::Plot | Overlay::TimeSeries => InputMode::PlotOverlay,
             }
         } else if self.help_visible {
@@ -504,6 +544,7 @@ impl Default for ViewModel {
             // decoding/indexing them during the initial map render; press b
             // or use the command palette to enable them when needed.
             show_land_borders: false,
+            tiles: TileViewState::default(),
             scale_mode: ScaleMode::Linear,
             color_scale_scope: ColorScaleScope::CurrentView,
             is_diff: false,
@@ -677,6 +718,14 @@ impl AppState {
             | Command::SetAxes { .. }
             | Command::ToggleGridMode
             | Command::ToggleLandBorders
+            | Command::ToggleMapTiles
+            | Command::ConfirmTileConsent
+            | Command::CycleTilePreset
+            | Command::OpenTilePreset
+            | Command::MoveTilePreset(_)
+            | Command::CommitTilePreset
+            | Command::ClearTileCache
+            | Command::ConfirmClearTileCache
             | Command::ToggleColorScaleScope
             | Command::ToggleScale) => self.reduce_commands(command),
             command @ (Command::OpenFormulaEditor
@@ -1899,6 +1948,89 @@ impl AppState {
                 self.view.show_land_borders = !self.view.show_land_borders;
                 None
             }
+            Command::ToggleMapTiles => {
+                if self.view.tiles.enabled {
+                    self.view.tiles.enabled = false;
+                    self.view.status = "map tiles off".into();
+                } else if self.view.tiles.consent {
+                    self.view.tiles.enabled = true;
+                    self.view.status = "map tiles on".into();
+                } else {
+                    self.view.overlay = Some(Overlay::TileConsent);
+                }
+                None
+            }
+            Command::ConfirmTileConsent => {
+                self.view.overlay = None;
+                self.view.tiles.consent = true;
+                self.view.tiles.enabled = true;
+                self.view.status = "map tiles on".into();
+                None
+            }
+            Command::CycleTilePreset => {
+                let key_present = crate::render::tiles::credentials::key_for(
+                    crate::render::tiles::preset::PresetId::MapTilerBasic,
+                )
+                .is_some();
+                let available: Vec<_> = crate::render::tiles::preset::PresetId::ALL
+                    .into_iter()
+                    .filter(|preset| {
+                        preset.availability(key_present)
+                            == crate::render::tiles::preset::Availability::Available
+                    })
+                    .collect();
+                if let Some(position) = available
+                    .iter()
+                    .position(|preset| *preset == self.view.tiles.preset)
+                {
+                    self.view.tiles.preset = available[(position + 1) % available.len()];
+                    tile_preset_status(&mut self.view);
+                }
+                None
+            }
+            Command::OpenTilePreset => {
+                self.view.overlay = Some(Overlay::TilePreset);
+                self.view.tiles.preset_index = crate::render::tiles::preset::PresetId::ALL
+                    .iter()
+                    .position(|preset| *preset == self.view.tiles.preset)
+                    .unwrap_or(0);
+                None
+            }
+            Command::MoveTilePreset(direction) => {
+                let count = crate::render::tiles::preset::PresetId::ALL.len() as isize;
+                let index = self.view.tiles.preset_index as isize + direction;
+                self.view.tiles.preset_index = index.rem_euclid(count) as usize;
+                None
+            }
+            Command::CommitTilePreset => {
+                let preset =
+                    crate::render::tiles::preset::PresetId::ALL[self.view.tiles.preset_index];
+                let key_present = crate::render::tiles::credentials::key_for(
+                    crate::render::tiles::preset::PresetId::MapTilerBasic,
+                )
+                .is_some();
+                self.view.overlay = None;
+                if preset.availability(key_present)
+                    == crate::render::tiles::preset::Availability::Available
+                {
+                    self.view.tiles.preset = preset;
+                    tile_preset_status(&mut self.view);
+                } else {
+                    self.view.status =
+                        format!("{} requires NCVIEW_MAPTILER_KEY", preset.display_name());
+                }
+                None
+            }
+            Command::ClearTileCache => {
+                self.view.overlay = Some(Overlay::TileClear);
+                None
+            }
+            Command::ConfirmClearTileCache => {
+                self.view.overlay = None;
+                crate::render::tiles::clear_cache();
+                self.view.status = "map tile cache cleared".into();
+                None
+            }
             Command::ToggleColorScaleScope => {
                 self.view.color_scale_scope = match self.view.color_scale_scope {
                     ColorScaleScope::CurrentView => ColorScaleScope::GlobalView,
@@ -2262,6 +2394,22 @@ pub const COMMAND_PALETTE: &[PaletteEntry] = &[
         label: "Open formula editor",
         shortcut: "=",
     },
+    PaletteEntry {
+        label: "Toggle streamed map tiles",
+        shortcut: "B",
+    },
+    PaletteEntry {
+        label: "Cycle map tile style",
+        shortcut: "Alt+b",
+    },
+    PaletteEntry {
+        label: "Choose map tile style",
+        shortcut: "",
+    },
+    PaletteEntry {
+        label: "Clear map tile cache",
+        shortcut: "",
+    },
 ];
 
 pub fn palette_matches(query: &str) -> Vec<usize> {
@@ -2284,6 +2432,19 @@ pub fn palette_catalog_matches(catalog: &[Palette], query: &str) -> Vec<usize> {
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+fn tile_preset_status(view: &mut ViewModel) {
+    let preset = view.tiles.preset;
+    let mut status = format!("map tiles: {}", preset.display_name());
+    if preset == crate::render::tiles::preset::PresetId::Positron
+        && !view.tiles.positron_notice_shown
+        && crate::render::tiles::credentials::key_for(preset).is_none()
+    {
+        view.tiles.positron_notice_shown = true;
+        status.push_str(" — keyless tiles may be watermarked; set NCVIEW_CARTO_KEY");
+    }
+    view.status = status;
 }
 
 fn fuzzy_match(value: &str, query: &str) -> bool {
@@ -2328,6 +2489,10 @@ fn palette_command(index: usize) -> Command {
         26 => Command::PreviousFile,
         27 => Command::NextFile,
         28 => Command::OpenFormulaEditor,
+        29 => Command::ToggleMapTiles,
+        30 => Command::CycleTilePreset,
+        31 => Command::OpenTilePreset,
+        32 => Command::ClearTileCache,
         _ => Command::ToggleHelp,
     }
 }
@@ -2760,6 +2925,148 @@ mod palette_picker_state_tests {
         assert_eq!(
             state.view.palette_picker.as_ref().unwrap().focused_palette,
             Palette::Spectral
+        );
+    }
+}
+
+#[cfg(test)]
+mod tile_state_tests {
+    use super::{AppState, Command, Overlay};
+
+    #[test]
+    fn first_toggle_requires_consent_before_enabling() {
+        let mut state = AppState::default();
+        state.reduce(Command::ToggleMapTiles);
+        assert_eq!(state.view.overlay, Some(Overlay::TileConsent));
+        assert!(!state.view.tiles.enabled);
+        assert!(!state.view.tiles.consent);
+    }
+
+    #[test]
+    fn consent_enter_enables_and_second_toggle_disables() {
+        let mut state = AppState::default();
+        state.reduce(Command::ToggleMapTiles);
+        state.reduce(Command::ConfirmTileConsent);
+        assert!(state.view.tiles.enabled);
+        assert!(state.view.tiles.consent);
+        assert_eq!(state.view.overlay, None);
+        state.reduce(Command::ToggleMapTiles);
+        assert!(!state.view.tiles.enabled);
+        // Consent persists for the session; re-enable skips the popup.
+        state.reduce(Command::ToggleMapTiles);
+        assert!(state.view.tiles.enabled);
+        assert_eq!(state.view.overlay, None);
+    }
+
+    #[test]
+    fn escaping_consent_does_not_enable_tiles() {
+        let mut state = AppState::default();
+        state.reduce(Command::ToggleMapTiles);
+        state.reduce(Command::Quit);
+        assert_eq!(state.view.overlay, None);
+        assert!(!state.view.tiles.enabled);
+        assert!(!state.view.tiles.consent);
+    }
+
+    #[test]
+    fn tile_overlay_keys_map_to_consent_commands() {
+        use crate::app::InputMode;
+        use crate::events::input::command_from_key_with_mode;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mode = InputMode::TextOverlay(Overlay::TileConsent);
+        assert_eq!(
+            command_from_key_with_mode(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), mode),
+            Some(Command::ConfirmTileConsent)
+        );
+        assert_eq!(
+            command_from_key_with_mode(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), mode),
+            Some(Command::Quit)
+        );
+        // Typing must not leak into drafts while the consent popup is open.
+        assert_eq!(
+            command_from_key_with_mode(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), mode),
+            None
+        );
+    }
+
+    #[test]
+    fn cycling_skips_presets_that_need_a_missing_key() {
+        let mut state = AppState::default();
+        let key_present = crate::render::tiles::credentials::key_for(
+            crate::render::tiles::preset::PresetId::MapTilerBasic,
+        )
+        .is_some();
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            state.reduce(Command::CycleTilePreset);
+            seen.push(state.view.tiles.preset);
+            if !key_present {
+                assert!(
+                    !state.view.tiles.preset.requires_key(),
+                    "cycling must skip unavailable MapTiler presets"
+                );
+            }
+        }
+        // Cycling revisit the start and stays within the available set.
+        assert!(seen.contains(&crate::render::tiles::preset::PresetId::Osm));
+        assert!(seen.contains(&crate::render::tiles::preset::PresetId::Positron));
+    }
+
+    #[test]
+    fn committing_an_unavailable_preset_keeps_current_and_explains() {
+        let mut state = AppState::default();
+        if crate::render::tiles::credentials::key_for(
+            crate::render::tiles::preset::PresetId::MapTilerBasic,
+        )
+        .is_some()
+        {
+            return; // environment supplies a key; availability path covered elsewhere
+        }
+        state.view.tiles.preset_index = 2; // MapTilerBasic
+        state.reduce(Command::CommitTilePreset);
+        assert_eq!(
+            state.view.tiles.preset,
+            crate::render::tiles::preset::PresetId::Osm
+        );
+        assert!(state.view.status.contains("NCVIEW_MAPTILER_KEY"));
+        assert_eq!(state.view.overlay, None);
+    }
+
+    #[test]
+    fn positron_keyless_notice_appears_once() {
+        let mut state = AppState::default();
+        if crate::render::tiles::credentials::key_for(
+            crate::render::tiles::preset::PresetId::Positron,
+        )
+        .is_some()
+        {
+            return;
+        }
+        state.view.tiles.preset_index = 1; // Positron
+        state.reduce(Command::CommitTilePreset);
+        assert!(state.view.status.contains("watermarked"));
+        state.view.tiles.preset_index = 0;
+        state.reduce(Command::CommitTilePreset);
+        state.view.tiles.preset_index = 1;
+        state.reduce(Command::CommitTilePreset);
+        assert!(!state.view.status.contains("watermarked"));
+    }
+
+    #[test]
+    fn shift_b_toggles_tiles_and_plain_b_stays_land_borders() {
+        use crate::events::input::command_from_key;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        assert_eq!(
+            command_from_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT)),
+            Some(Command::ToggleMapTiles)
+        );
+        assert_eq!(
+            command_from_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE)),
+            Some(Command::ToggleLandBorders)
+        );
+        assert_eq!(
+            command_from_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT)),
+            Some(Command::CycleTilePreset)
         );
     }
 }

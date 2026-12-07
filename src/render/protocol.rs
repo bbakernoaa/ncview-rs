@@ -96,6 +96,17 @@ impl GraphicsRenderer {
             )
     }
 
+    /// Real terminal cell size in pixels, when known. The raster canvas
+    /// should match this so graphics protocols display imagery 1:1 instead
+    /// of nearest-upscaling a smaller canvas (which degrades map tiles).
+    pub fn cell_pixel_size(&self) -> Option<(u16, u16)> {
+        if !self.supports_graphics() {
+            return None;
+        }
+        let size = self.state.picker.font_size();
+        (size.width > 0 && size.height > 0).then_some((size.width, size.height))
+    }
+
     pub fn protocol(&self) -> ImageProtocol {
         self.state.protocol
     }

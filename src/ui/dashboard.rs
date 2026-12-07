@@ -274,6 +274,11 @@ pub fn render_with_search_and_image(
     } else {
         status
     };
+    let status = if let Some(tile_line) = crate::render::tiles::status_line() {
+        format!("{status}  |  {tile_line}")
+    } else {
+        status
+    };
     status::render(frame, areas.status, &status);
     if let Some(renderer) = chart_graphics.as_deref_mut()
         && (view.variable_search_active
